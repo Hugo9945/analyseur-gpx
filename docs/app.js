@@ -70,6 +70,8 @@ const REASONS = {
   sentier:     "Sentier non carrossable (IGN)",
   zone:        "Zone protégée (cœur de parc, réserve, biotope)",
   hors:        "Hors réseau : aucune voie connue (single track ou hors-piste probable)",
+  sens:        "Sens interdit : sens unique pris à contresens (OSM)",
+  riverains:   "Accès riverains seulement (OSM)",
 };
 // m : longueur d'un passage hors de toute voie (IGN, ou piste / route OSM) à partir de laquelle il est signalé ;
 // en deçà, c'est le plus souvent l'imprécision du GPS ou un parking
@@ -387,6 +389,7 @@ function matchNearest(samples, feats, { groundPenalty = false } = {}) {
     const best = new Map(); // feature -> {d,q}
     for (const seg of grid.at(s.p[0], s.p[1])) {
       const r = segDist(s.p, seg.a, seg.b);
+      r.seg = seg;
       // les ponts / tunnels passent après les tronçons au sol
       if (groundPenalty && seg.f.properties.position_par_rapport_au_sol !== "0") r.d += 5;
       const cur = best.get(seg.f);
@@ -397,7 +400,7 @@ function matchNearest(samples, feats, { groundPenalty = false } = {}) {
     // hystérésis : on reste sur le tronçon précédent s'il est presque aussi proche (carrefours)
     if (pick && prev && pick.f !== prev && best.has(prev) && best.get(prev).d <= pick.r.d + 3) pick = { f: prev, r: best.get(prev) };
     prev = pick ? pick.f : null;
-    return pick ? [pick.f, pick.r.q] : [null, s.p];
+    return pick ? [pick.f, pick.r.q, pick.r.seg] : [null, s.p];
   });
 }
 
@@ -485,6 +488,47 @@ function motoReasons(s) {
   // une route goudronnée reste ouverte dans une réserve ou un cœur de parc (ponts sur une rivière protégée…)
   if (s.voie !== "revetue" && s.zones.some((z) => z.strong)) r.push("zone");
   return r;
+}
+
+// « Sauf riverains » (access, vehicle, motor_vehicle ou motorcycle = destination) : on peut s'y rendre, pas y passer
+function osmRiverains(t) {
+  if (!t) return false;
+  for (const k of ["motorcycle", "motor_vehicle", "vehicle", "access"]) if (t[k]) return t[k] === "destination";
+  return false;
+}
+
+// Sens unique OSM : +1 dans le sens du tracé de la voie, -1 à l'envers, 0 si double sens ou si la moto est exemptée
+function osmOneway(t) {
+  if (!t) return 0;
+  if (["no", "yes"].includes(t["oneway:motorcycle"]) || t["oneway:motor_vehicle"] === "no" || t["oneway:vehicle"] === "no")
+    return t["oneway:motorcycle"] === "yes" ? 1 : 0;
+  const o = t.oneway;
+  if (o === "yes" || o === "1" || o === "true") return 1;
+  if (o === "-1" || o === "reverse") return -1;
+  if (!o && (t.junction === "roundabout" || t.junction === "circular" || t.highway === "motorway")) return 1;
+  return 0;
+}
+
+// Passages à contresens d'un sens unique OSM, d'au moins WRONG_MIN m d'affilée. Le sens du trajet doit être
+// franchement opposé à celui de la voie (cos < -0,7) : traverser une voie à sens unique n'est pas un contresens.
+const WRONG_MIN = 15;
+function markWrongWay(samples) {
+  const wrong = samples.map((s, i) => {
+    const ow = osmOneway(s.osm && s.osm.properties);
+    if (!ow || !s.osmSeg) return false;
+    const a = samples[Math.max(0, i - 1)], b = samples[Math.min(samples.length - 1, i + 1)];
+    if (a.line !== s.line || b.line !== s.line) return false;
+    const tx = b.p[0] - a.p[0], ty = b.p[1] - a.p[1], vx = s.osmSeg.b[0] - s.osmSeg.a[0], vy = s.osmSeg.b[1] - s.osmSeg.a[1];
+    const n = Math.hypot(tx, ty) * Math.hypot(vx, vy);
+    return n > 0 && (ow * (tx * vx + ty * vy)) / n < -0.7;
+  });
+  for (let i = 0; i < samples.length;) {
+    if (!wrong[i]) { i++; continue; }
+    let j = i, len = 0;
+    while (j < samples.length && wrong[j] && samples[j].line === samples[i].line) len += samples[j++].len;
+    if (len >= WRONG_MIN) for (let k = i; k < j; k++) samples[k].reasons.push("sens");
+    i = j;
+  }
 }
 
 // Passages hors réseau : ni tronçon BD TOPO ni piste ou route OSM à moins de ROAD_TOL m, sur au moins HORS_MIN m
@@ -635,12 +679,14 @@ function crossings(samples, owners) {
 
 // Calcule (ou recalcule) tout ce qui dépend d'OpenStreetMap
 function applyOsm(res, feats) {
-  if (feats) matchNearest(res.samples, feats).forEach(([f], i) => { res.samples[i].osm = f; });
+  if (feats) matchNearest(res.samples, feats).forEach(([f, , seg], i) => { res.samples[i].osm = f; res.samples[i].osmSeg = seg; });
   for (const s of res.samples) {
     s.surf = surfCat(s.osm && s.osm.properties, s.voie);
     s.reasons = motoReasons(s);
+    if (osmRiverains(s.osm && s.osm.properties)) s.reasons.push("riverains");
   }
   markOffNetwork(res.samples);
+  markWrongWay(res.samples);
   summarize(res);
 }
 

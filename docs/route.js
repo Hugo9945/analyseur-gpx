@@ -276,7 +276,7 @@ const RB_NEAR = 12;    // m : la trace passe par un nœud IGN où se croisent au
 const RB_ARM = 30;     // m : directions d'arrivée et de départ mesurées 30 m avant et après
 const RB_MERGE = 40;   // m : carrefours plus proches fusionnés en une case (ronds-points, carrefours doubles)
 const RB_STRAIGHT = 20, RB_FORK = 40; // « tout droit » gardé seulement si une autre voie part à moins de 40° de la nôtre
-const RB_WARN = { prive: "privé", ferme: "terrain fermé", ayantsdroit: "ayants droit", osm: "interdit OSM", sentier: "sentier", zone: "zone protégée" };
+const RB_WARN = { prive: "privé", ferme: "terrain fermé", ayantsdroit: "ayants droit", osm: "interdit OSM", sentier: "sentier", zone: "zone protégée", sens: "sens interdit", riverains: "riverains" };
 const bearing = (a, b) => (Math.atan2((b[0] - a[0]) * Math.cos(a[1] * rad), b[1] - a[1]) / rad + 360) % 360;
 const turnOf = (from, to) => ((to - from + 540) % 360) - 180; // > 0 : à droite
 
@@ -1249,7 +1249,7 @@ function rtOsmLearn(feats) {
   if (!g) return false;
   const cand = g.edges.filter((e) => !e.ban && ["Chemin", "Route empierrée"].includes(e.f.properties.nature));
   matchNearest(cand.map((e) => ({ p: e.mid })), feats).forEach(([f], i) => {
-    const ban = f && osmMotoBan(f.properties, cand[i].f.properties.nature);
+    const ban = f && (osmMotoBan(f.properties, cand[i].f.properties.nature) || (osmRiverains(f.properties) && "riverains"));
     if (ban) cand[i].ban = "OSM " + ban;
   });
   return false;
